@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frame 3D</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topo">
+  <div class="marca"><span class="logo"><svg viewBox="0 0 28 28" width="28" height="28"><rect width="28" height="28" rx="7" fill="#2f6fed"/><path d="M6 22V8l8 6 8-6v14" fill="none" stroke="#fff" stroke-width="3"/></svg></span><b>Frame 3D</b></div>
+  <input id="nome" class="nome" value="Sem título" aria-label="Nome do projeto" spellcheck="false">
+  <span id="salvo" class="estado">Rascunho</span>
+  <nav class="abas" aria-label="Vistas">
+    <button class="aba on" data-aba="planta">Planta</button>
+    <button class="aba" disabled title="Chega na fase F3">3D</button>
+    <button class="aba" disabled title="Chega na fase F3">Lista</button>
+  </nav>
+  <div class="acoes">
+    <button id="btn-abrir" class="botao">Abrir</button>
+    <button id="btn-salvar" class="botao primario">Salvar</button>
+    <input id="arquivo" type="file" accept=".frame3d,.json,application/json" hidden>
+  </div>
+</header>
+
+<aside id="ferramentas" aria-label="Ferramentas">
+  <button class="ferr on" data-ferr="selecionar" title="Selecionar (V)"><svg viewBox="0 0 24 24"><path d="M6 3l0 15 4-4 3 7 3-1-3-7 6-1z" fill="currentColor"/></svg><span>Selecionar</span></button>
+  <button class="ferr" data-ferr="parede" title="Parede (W)"><svg viewBox="0 0 24 24"><rect x="3" y="9" width="18" height="6" fill="none" stroke="currentColor" stroke-width="2.4"/></svg><span>Parede</span></button>
+  <button class="ferr" data-ferr="linha" title="Linha auxiliar (L)"><svg viewBox="0 0 24 24"><path d="M4 19L20 5" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2.5" fill="none"/></svg><span>Linha</span></button>
+  <button class="ferr" disabled title="Ambiente: chega na fase F1"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3"/></svg><span>Ambiente</span></button>
+  <button class="ferr" disabled title="Porta: chega na fase F2"><svg viewBox="0 0 24 24"><path d="M6 21V4h12v17M6 13h12" fill="none" stroke="currentColor" stroke-width="2"/></svg><span>Porta</span></button>
+  <button class="ferr" disabled title="Janela: chega na fase F2"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2"/></svg><span>Janela</span></button>
+  <button class="ferr" disabled title="Medir: chega depois"><svg viewBox="0 0 24 24"><path d="M4 18L20 8M4 18v-4M20 8v4" fill="none" stroke="currentColor" stroke-width="2"/></svg><span>Medir</span></button>
+</aside>
+
+<main id="palco">
+  <canvas id="tela"></canvas>
+  <div id="barra-desenho" class="barra-desenho" hidden>
+    <span class="ponto"></span><b id="bd-titulo">Desenhando parede</b>
+    <span id="bd-dica" class="dica">Enter finaliza · Esc cancela · digite a medida</span>
+    <button id="bd-finalizar" class="botao primario pequeno">Finalizar</button>
+  </div>
+  <div id="comando" class="comando" hidden>
+    <span id="cmd-rotulo">Comprimento do próximo trecho:</span>
+    <b id="cmd-valor"></b><span class="cursor"></span>
+    <span class="dica dir">⏎ confirmar</span>
+  </div>
+  <div id="aviso-toast" class="toast" hidden></div>
+</main>
+
+<aside id="propriedades" aria-label="Propriedades">
+  <h2>Propriedades</h2>
+  <section id="sec-selecao"></section>
+  <section>
+    <h3>Padrão do projeto</h3>
+    <label class="linha-campo">Perfil <select id="pad-perfil"></select></label>
+    <label class="linha-campo">Espaçamento
+      <select id="pad-esp"><option value="400">400 mm</option><option value="600">600 mm</option></select></label>
+    <label class="linha-campo">Altura <span class="unid"><input id="pad-altura" type="number" min="1500" max="6000" step="50"> mm</span></label>
+    <div class="linha-info"><span>Guia</span><span id="pad-guia"></span></div>
+  </section>
+  <section>
+    <h3>Projeto</h3>
+    <div class="linha-info"><span>Paredes</span><b id="info-paredes">0</b></div>
+    <div class="linha-info"><span>Comprimento total</span><b id="info-comp">0</b></div>
+    <div class="linha-info"><span>Linhas auxiliares</span><b id="info-linhas">0</b></div>
+  </section>
+  <section>
+    <h3>Avisos</h3>
+    <div id="avisos"></div>
+  </section>
+</aside>
+
+<footer id="rodape">
+  <span id="st-zoom">Zoom 100%</span><span>·</span>
+  <label class="chk"><input id="st-snap" type="checkbox" checked> Snap (grade 100 mm e pontos)</label><span>·</span>
+  <span id="st-pos">x 0 · y 0</span><span>·</span><span>mm</span>
+  <span class="grow"></span>
+  <span class="dica">Pré-dimensionamento — não substitui projeto estrutural</span>
+</footer>
+
+<div id="modal-fundo" class="modal-fundo" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-titulo">
+    <h3 id="modal-titulo">O desenho não foi finalizado</h3>
+    <p id="modal-texto">Há um trecho em andamento. O que deseja fazer?</p>
+    <div class="modal-botoes">
+      <button id="m-continuar" class="botao">Continuar desenhando</button>
+      <button id="m-descartar" class="botao">Descartar</button>
+      <button id="m-finalizar" class="botao primario">Finalizar</button>
+    </div>
+  </div>
+</div>
+<script type="module" src="js/ui/main.js"></script>
+</body>
+</html>
