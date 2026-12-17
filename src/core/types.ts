@@ -20,6 +20,22 @@ export interface Linha {
   b: Vec;
 }
 
+/** Porta ou janela numa parede. `pos` = distância do início do eixo da parede (a→b) até o início do vão. */
+export interface Abertura {
+  id: string;
+  paredeId: string;
+  tipo: 'porta' | 'janela';
+  pos: number;
+  largura: number;
+  altura: number;
+  /** altura do peitoril (0 para porta) */
+  peitoril: number;
+  /** lado para onde a porta abre: +1 = esquerda de a→b, -1 = direita */
+  lado: 1 | -1;
+  /** dobradiça no início (a) ou no fim (b) do vão */
+  dobradica: 'inicio' | 'fim';
+}
+
 export interface PadraoProjeto {
   perfil: string;
   espacamento: 400 | 600;
@@ -34,5 +50,6 @@ export interface Projeto {
   padrao: PadraoProjeto;
   paredes: Parede[];
   linhas: Linha[];
+  aberturas: Abertura[];
   proximoId: number;
 }

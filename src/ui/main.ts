@@ -1,16 +1,24 @@
-import type { Linha, Parede, Projeto, Vec } from '../core/types.js';
+import type { Abertura, Linha, Parede, Projeto, Vec } from '../core/types.js';
 import { FerramentaCadeia, type Previa } from '../core/ferramentas.js';
 import { distPontoSegmento, fmtMm, lerMedida, snapGrade, snapPontos } from '../core/geom.js';
 import {
-  abrir, alturaEfetiva, comprimentoParede, converterLinhaEmParede, criarProjeto, espessuraEfetiva,
-  Historico, perfilEfetivo, removerPorIds, serializar,
+  abrir, alturaEfetiva, comprimentoParede, converterLinhaEmParede, criarAmbienteRetangular, criarProjeto,
+  espessuraEfetiva, Historico, removerPorIds, serializar,
 } from '../core/project.js';
-import { PERFIS, guiaDoMontante, perfilPorId } from '../core/perfis.js';
+import { PERFIS, guiaDoMontante } from '../core/perfis.js';
+import { cabe, criarAbertura, geomAbertura, localizarParede, posicaoAjustada, PADRAO_JANELA, PADRAO_PORTA, rotuloAbertura } from '../core/aberturas.js';
+import { detectarAmbientes, type Ambiente } from '../core/ambientes.js';
+import { gerarEstrutura, type Estrutura } from '../core/estrutura.js';
+import { agruparPecas, paraCsv, totais } from '../core/lista.js';
 import { Vista } from './vista.js';
 import { desenhar } from './desenho.js';
+import { Vista3D } from './vista3d.js';
+import { htmlLista } from './lista.js';
 
-type Ferr = 'selecionar' | 'parede' | 'linha';
+type Ferr = 'selecionar' | 'parede' | 'linha' | 'ambiente' | 'porta' | 'janela';
+type Aba = 'planta' | '3d' | 'lista';
 const CHAVE = 'frame3d:rascunho';
+const br = (n: number, d = 2): string => n.toFixed(d).replace('.', ',');
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const e = document.getElementById(id);
@@ -21,8 +29,10 @@ const $ = <T extends HTMLElement>(id: string): T => {
 let projeto: Projeto = criarProjeto();
 let historico = new Historico(projeto);
 const vista = new Vista();
+const vista3d = new Vista3D();
 const selecionados = new Set<string>();
 let ferr: Ferr = 'selecionar';
+let aba: Aba = 'planta';
 let cadeia: FerramentaCadeia | null = null;
 let previa: Previa = null;
 let cursor: Vec | null = null;
@@ -31,9 +41,22 @@ let buffer = '';
 let panAtivo: { x: number; y: number } | null = null;
 let espaco = false;
 let sujo = false;
+let ambP1: Vec | null = null;
+let fantasma: Abertura | null = null;
+let conhecidas = new Set<string>();
+let rev = 0;
+let cache: { rev: number; amb: Ambiente[]; est: Estrutura } | null = null;
 
 const tela = $<HTMLCanvasElement>('tela');
 const ctx = tela.getContext('2d')!;
+const tela3d = $<HTMLCanvasElement>('tela3d');
+const ctx3d = tela3d.getContext('2d')!;
+
+// ---------- derivados (ambientes + estrutura), recalculados só quando o projeto muda ----------
+function derivados(): { amb: Ambiente[]; est: Estrutura } {
+  if (!cache || cache.rev !== rev) cache = { rev, amb: detectarAmbientes(projeto), est: gerarEstrutura(projeto) };
+  return cache;
+}
 
 // ---------- utilidades ----------
 function toast(msg: string): void {
@@ -45,6 +68,7 @@ function toast(msg: string): void {
 }
 
 function marcarSujo(): void {
+  rev++;
   sujo = true;
   $('salvo').textContent = 'Alterações não salvas';
   try {
@@ -63,10 +87,12 @@ function aposAlterar(): void {
 
 function trocarProjeto(p: Projeto, enquadrar: boolean): void {
   projeto = p;
+  rev++;
   historico = new Historico(p);
   selecionados.clear();
   cadeia?.trocarProjeto(p);
   previa = null;
+  conhecidas = new Set(p.paredes.map((w) => w.id));
   $<HTMLInputElement>('nome').value = p.nome;
   if (enquadrar) enquadrarProjeto();
   atualizarPainel();
@@ -83,15 +109,20 @@ function enquadrarProjeto(): void {
   }
 }
 
-// ---------- tamanho / loop ----------
+// ---------- tamanho / desenho ----------
 function ajustarTela(): void {
-  const r = tela.getBoundingClientRect();
+  const r = $('palco').getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
   tela.width = Math.round(r.width * dpr);
   tela.height = Math.round(r.height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   vista.largura = r.width;
   vista.altura = r.height;
+  const d3 = Math.min(dpr, 1.5);
+  tela3d.width = Math.round(r.width * d3);
+  tela3d.height = Math.round(r.height * d3);
+  vista3d.largura = r.width;
+  vista3d.altura = r.height;
   redesenhar();
 }
 
@@ -101,11 +132,65 @@ function redesenhar(): void {
   pendente = true;
   requestAnimationFrame(() => {
     pendente = false;
-    desenhar(ctx, vista, {
-      projeto, selecionados, previa, tipoPrevia: ferr === 'linha' ? 'linha' : 'parede', snap: snapAtual, cursor,
-    });
-    $('st-zoom').textContent = 'Zoom ' + Math.round((vista.zoom / 0.12) * 100) + '%';
+    if (aba === 'lista') $('st-zoom').textContent = 'Lista de peças';
+    if (aba === 'planta') {
+      const d = derivados();
+      let retangulo: { a: Vec; b: Vec } | null = null;
+      if (ferr === 'ambiente' && ambP1 && (cursor || buffer)) retangulo = retanguloAtual();
+      desenhar(ctx, vista, {
+        projeto, selecionados, previa, tipoPrevia: ferr === 'linha' ? 'linha' : 'parede', snap: snapAtual, cursor,
+        ambientes: d.amb, pecas: d.est.pecas, fantasma, retangulo,
+      });
+      $('st-zoom').textContent = 'Zoom ' + Math.round((vista.zoom / 0.12) * 100) + '%';
+    } else if (aba === '3d') {
+      const d = derivados();
+      vista3d.desenhar(ctx3d, d.est.pecas, d.amb);
+      $('st-zoom').textContent = '3D · ' + d.est.pecas.length + ' peças';
+    }
   });
+}
+
+// ---------- abas ----------
+function mudarAba(nova: Aba): void {
+  if (nova === aba) return;
+  resolverDesenhoAberto(() => {
+    aba = nova;
+    document.querySelectorAll<HTMLButtonElement>('.aba').forEach((b) => b.classList.toggle('on', b.dataset.aba === nova));
+    tela.hidden = nova !== 'planta';
+    tela3d.hidden = nova !== '3d';
+    $('barra3d').hidden = nova !== '3d';
+    $('lista').hidden = nova !== 'lista';
+    document.body.classList.toggle('sem-ferr', nova !== 'planta');
+    if (nova !== 'planta') {
+      $('barra-desenho').hidden = true;
+      $('comando').hidden = true;
+    } else atualizarBarra();
+    if (nova === '3d') {
+      vista3d.enquadrar(derivados().est.pecas);
+      if (projeto.paredes.length === 0) toast('Desenhe paredes na Planta para vê-las em 3D');
+    }
+    if (nova === 'lista') renderLista();
+    redesenhar();
+  });
+}
+
+function renderLista(): void {
+  const d = derivados();
+  $('lista').innerHTML = htmlLista(projeto, d.amb, d.est);
+  const b = document.getElementById('btn-csv');
+  if (b)
+    b.addEventListener('click', () => baixar(paraCsv(agruparPecas(d.est.pecas)), (projeto.nome || 'projeto') + '-pecas.csv', 'text/csv;charset=utf-8'));
+}
+
+function baixar(texto: string, nome: string, tipo: string): void {
+  const blob = new Blob(['\ufeff' + texto], { type: tipo });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = nome.replace(/[^\p{L}\p{N}_.-]+/gu, '_');
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // ---------- ferramentas ----------
@@ -116,12 +201,13 @@ function ativarFerramenta(f: Ferr): void {
   buffer = '';
   previa = null;
   snapAtual = null;
+  ambP1 = null;
+  fantasma = null;
   atualizarBarra();
   tela.style.cursor = f === 'selecionar' ? 'default' : 'crosshair';
   redesenhar();
 }
 
-/** Pergunta o que fazer quando há um desenho em andamento; chama `depois` se o fluxo puder seguir. */
 function resolverDesenhoAberto(depois: () => void): void {
   if (!cadeia || cadeia.quantidade === 0) {
     cadeia?.finalizar();
@@ -156,21 +242,122 @@ function finalizarCadeia(): void {
   buffer = '';
   if (n > 0) {
     aposAlterar();
-    toast(n + (n === 1 ? ' trecho criado' : ' trechos criados'));
+    if (ferr === 'parede') perguntarMontante();
+    else toast(n + (n === 1 ? ' trecho criado' : ' trechos criados'));
   }
   atualizarBarra();
   redesenhar();
 }
 
 function atualizarBarra(): void {
-  const ativa = !!cadeia && cadeia.ativa;
+  if (aba !== 'planta') return;
+  const emCadeia = !!cadeia && cadeia.ativa;
+  const emAmb = ferr === 'ambiente' && !!ambP1;
+  const ativa = emCadeia || emAmb;
   $('barra-desenho').hidden = !ativa;
   $('comando').hidden = !ativa;
   if (ativa) {
-    $('bd-titulo').textContent = ferr === 'parede' ? 'Desenhando parede' : 'Desenhando linha';
-    $('cmd-rotulo').textContent = 'Comprimento do próximo trecho:';
+    $('bd-titulo').textContent = emAmb ? 'Desenhando ambiente' : ferr === 'parede' ? 'Desenhando parede' : 'Desenhando linha';
+    $('bd-dica').textContent = emAmb ? 'Clique na quina oposta · ou digite 4000x2500 (medidas internas) · Esc cancela' : 'Enter finaliza · Esc cancela · digite a medida';
+    $('cmd-rotulo').textContent = emAmb ? 'Medidas internas (larg x alt):' : 'Comprimento do próximo trecho:';
     $('cmd-valor').textContent = buffer;
   }
+}
+
+// ---------- ambiente retangular ----------
+function dimDigitada(): { w: number; h: number } | null {
+  const m = /^(.+?)\s*[xX×]\s*(.+)$/.exec(buffer);
+  if (!m) return null;
+  const w = lerMedida(m[1]), h = lerMedida(m[2]);
+  return w && h ? { w, h } : null;
+}
+
+function retanguloAtual(): { a: Vec; b: Vec } {
+  const a = ambP1!;
+  const c = cursor ?? a;
+  const sx = c.x >= a.x ? 1 : -1, sy = c.y >= a.y ? 1 : -1;
+  const d = dimDigitada();
+  if (d) return { a, b: { x: a.x + sx * d.w, y: a.y + sy * d.h } };
+  return { a, b: c };
+}
+
+function confirmarAmbiente(): void {
+  if (!ambP1) return;
+  const { a, b } = retanguloAtual();
+  const ws = criarAmbienteRetangular(projeto, a, b);
+  if (ws.length === 0) {
+    toast('Ambiente pequeno demais (mínimo 500 mm de cada lado)');
+    return;
+  }
+  ambP1 = null;
+  buffer = '';
+  aposAlterar();
+  atualizarBarra();
+  perguntarMontante();
+}
+
+// ---------- diálogo "Qual montante?" ----------
+let mmEscolhido = 'ue90';
+function iconePerfil(): string {
+  return '<svg viewBox="0 0 46 46"><path d="M34 8H14v30h20" fill="none" stroke="#2f6fed" stroke-width="3.2" stroke-linejoin="round"/><path d="M34 8v5M34 38v-5" stroke="#2f6fed" stroke-width="3.2"/></svg>';
+}
+
+function perguntarMontante(): void {
+  const novas = projeto.paredes.filter((w) => !conhecidas.has(w.id));
+  if (novas.length === 0) return;
+  const ids = novas.map((w) => w.id);
+  const salas = derivados().amb.filter((a) => a.paredes.every((id) => ids.includes(id)));
+  const area = salas.reduce((s, a) => s + a.area, 0);
+  $('mm-sub').textContent = novas.length + (novas.length === 1 ? ' parede' : ' paredes') +
+    (salas.length ? ' · ' + salas.length + (salas.length === 1 ? ' ambiente' : ' ambientes') + ' · ' + br(area) + ' m²' : '') +
+    '. A guia é escolhida automaticamente.';
+  mmEscolhido = projeto.padrao.perfil;
+  const cards = $('mm-cards');
+  const desenharCards = (): void => {
+    cards.innerHTML = PERFIS.map((p) => {
+      const g = guiaDoMontante(p.id);
+      return '<div class="card-perfil' + (p.id === mmEscolhido ? ' on' : '') + '" data-p="' + p.id + '">' + iconePerfil() +
+        '<b>' + p.nome + (p.provisorio ? ' (*)' : '') + '</b><span>' + p.uso + '</span><span>Guia U ' + g.alma + '×' + g.mesa + ' (*)</span></div>';
+    }).join('');
+    cards.querySelectorAll<HTMLElement>('.card-perfil').forEach((c) =>
+      c.addEventListener('click', () => {
+        mmEscolhido = c.dataset.p!;
+        desenharCards();
+      }));
+  };
+  desenharCards();
+  $<HTMLSelectElement>('mm-esp').value = String(projeto.padrao.espacamento);
+  $<HTMLInputElement>('mm-altura').value = String(projeto.padrao.altura);
+  $<HTMLInputElement>('mm-padrao').checked = true;
+  const fundo = $('modal-montante');
+  fundo.hidden = false;
+  const fechar = (): void => {
+    fundo.hidden = true;
+    ids.forEach((id) => conhecidas.add(id));
+    redesenhar();
+  };
+  $('mm-cancelar').onclick = fechar;
+  $('mm-gerar').onclick = () => {
+    const alt = Number($<HTMLInputElement>('mm-altura').value);
+    const altura = alt >= 1500 && alt <= 6000 ? alt : projeto.padrao.altura;
+    projeto.padrao.espacamento = Number($<HTMLSelectElement>('mm-esp').value) === 600 ? 600 : 400;
+    if ($<HTMLInputElement>('mm-padrao').checked) {
+      projeto.padrao.perfil = mmEscolhido;
+      projeto.padrao.altura = altura;
+      for (const w of novas) {
+        w.perfil = null;
+        w.altura = null;
+      }
+    } else {
+      for (const w of novas) {
+        w.perfil = mmEscolhido === projeto.padrao.perfil ? null : mmEscolhido;
+        w.altura = altura === projeto.padrao.altura ? null : altura;
+      }
+    }
+    fechar();
+    aposAlterar();
+    toast('Estrutura gerada: ' + derivados().est.pecas.length + ' peças');
+  };
 }
 
 // ---------- ponteiro ----------
@@ -199,6 +386,10 @@ function aplicarSnap(p: Vec, ativo: boolean): Vec {
 
 function pegar(p: Vec): string | null {
   const tol = 9 / vista.zoom;
+  for (const ab of projeto.aberturas) {
+    const g = geomAbertura(projeto, ab);
+    if (g && distPontoSegmento(p, g.a, g.b) <= g.t / 2 + tol / 2) return ab.id;
+  }
   let melhor: { id: string; d: number } | null = null;
   const teste = (o: Parede | Linha, folga: number): void => {
     const d = distPontoSegmento(p, o.a, o.b) - folga;
@@ -207,6 +398,30 @@ function pegar(p: Vec): string | null {
   for (const w of projeto.paredes) teste(w, espessuraEfetiva(projeto, w) / 2);
   for (const l of projeto.linhas) teste(l, 0);
   return melhor ? (melhor as { id: string }).id : null;
+}
+
+/** Lado (+1 esquerda / −1 direita de a→b) que aponta para o miolo do desenho: a porta abre para dentro. */
+function ladoInterno(paredeId: string, padrao: 1 | -1): 1 | -1 {
+  const w = projeto.paredes.find((x) => x.id === paredeId);
+  if (!w || projeto.paredes.length < 3) return padrao;
+  const cx = projeto.paredes.reduce((a, q) => a + (q.a.x + q.b.x) / 2, 0) / projeto.paredes.length;
+  const cy = projeto.paredes.reduce((a, q) => a + (q.a.y + q.b.y) / 2, 0) / projeto.paredes.length;
+  const v = (w.b.x - w.a.x) * (cy - w.a.y) - (w.b.y - w.a.y) * (cx - w.a.x);
+  return v === 0 ? padrao : v > 0 ? 1 : -1;
+}
+
+function atualizarFantasma(bruto: Vec): void {
+  fantasma = null;
+  if (ferr !== 'porta' && ferr !== 'janela') return;
+  const loc = localizarParede(projeto, bruto, 14 / vista.zoom);
+  if (!loc) return;
+  const def = ferr === 'porta' ? PADRAO_PORTA : PADRAO_JANELA;
+  const pos = posicaoAjustada(projeto, loc.paredeId, loc.s, def.largura);
+  if (pos === null || !cabe(projeto, loc.paredeId, pos, def.largura)) return;
+  fantasma = {
+    id: 'fantasma', paredeId: loc.paredeId, tipo: ferr, pos, largura: def.largura, altura: def.altura,
+    peitoril: def.peitoril, lado: ladoInterno(loc.paredeId, loc.lado), dobradica: 'fim',
+  };
 }
 
 tela.addEventListener('pointerdown', (e) => {
@@ -230,6 +445,36 @@ tela.addEventListener('pointerdown', (e) => {
     redesenhar();
     return;
   }
+  if (ferr === 'porta' || ferr === 'janela') {
+    const loc = localizarParede(projeto, bruto, 14 / vista.zoom);
+    if (!loc) {
+      toast('Clique sobre uma parede');
+      return;
+    }
+    const ab = criarAbertura(projeto, loc.paredeId, ferr, loc.s, ladoInterno(loc.paredeId, loc.lado));
+    if (!ab) {
+      toast('Não cabe aqui (parede curta ou já há outra abertura)');
+      return;
+    }
+    selecionados.clear();
+    selecionados.add(ab.id);
+    fantasma = null;
+    aposAlterar();
+    toast((ab.tipo === 'porta' ? 'Porta ' : 'Janela ') + rotuloAbertura(projeto, ab) + ' criada — edite as medidas ao lado');
+    return;
+  }
+  if (ferr === 'ambiente') {
+    const p = aplicarSnap(bruto, snapAtivo);
+    if (!ambP1) {
+      ambP1 = { ...p };
+      atualizarBarra();
+    } else {
+      cursor = p;
+      confirmarAmbiente();
+    }
+    redesenhar();
+    return;
+  }
   if (!cadeia) return;
   const p = aplicarSnap(bruto, snapAtivo);
   const r = cadeia.clicar(p, e.shiftKey);
@@ -239,7 +484,10 @@ tela.addEventListener('pointerdown', (e) => {
     marcarSujo();
     atualizarPainel();
   }
-  if (r === 'fechou') toast('Contorno fechado');
+  if (r === 'fechou') {
+    toast('Contorno fechado');
+    if (ferr === 'parede') perguntarMontante();
+  }
   previa = cadeia.mover(p, e.shiftKey);
   atualizarBarra();
   redesenhar();
@@ -256,6 +504,7 @@ tela.addEventListener('pointermove', (e) => {
   cursor = aplicarSnap(bruto, $<HTMLInputElement>('st-snap').checked);
   $('st-pos').textContent = 'x ' + fmtMm(Math.round(cursor.x)) + ' · y ' + fmtMm(Math.round(cursor.y));
   if (cadeia) previa = cadeia.mover(cursor, e.shiftKey);
+  atualizarFantasma(bruto);
   redesenhar();
 });
 
@@ -281,15 +530,65 @@ tela.addEventListener(
   { passive: false },
 );
 
+// ---------- 3D: girar, mover, zoom ----------
+let arrasto3d: { x: number; y: number; mover: boolean } | null = null;
+tela3d.addEventListener('pointerdown', (e) => {
+  tela3d.setPointerCapture(e.pointerId);
+  arrasto3d = { x: e.clientX, y: e.clientY, mover: e.shiftKey || e.button === 2 || e.button === 1 };
+  tela3d.style.cursor = 'grabbing';
+});
+tela3d.addEventListener('pointermove', (e) => {
+  if (!arrasto3d) return;
+  const dx = e.clientX - arrasto3d.x, dy = e.clientY - arrasto3d.y;
+  arrasto3d.x = e.clientX;
+  arrasto3d.y = e.clientY;
+  if (arrasto3d.mover) vista3d.mover(dx, dy);
+  else vista3d.orbitar(dx, dy);
+  redesenhar();
+});
+tela3d.addEventListener('pointerup', () => {
+  arrasto3d = null;
+  tela3d.style.cursor = 'grab';
+});
+tela3d.addEventListener('contextmenu', (e) => e.preventDefault());
+tela3d.addEventListener(
+  'wheel',
+  (e) => {
+    e.preventDefault();
+    vista3d.aproximar(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+    redesenhar();
+  },
+  { passive: false },
+);
+document.querySelectorAll<HTMLButtonElement>('[data-v3d]').forEach((b) =>
+  b.addEventListener('click', () => {
+    const v = b.dataset.v3d!;
+    if (v === 'enquadrar') vista3d.enquadrar(derivados().est.pecas);
+    else {
+      vista3d.preset(v as 'iso' | 'topo' | 'frente' | 'lado');
+      vista3d.enquadrar(derivados().est.pecas);
+    }
+    redesenhar();
+  }));
+
 // ---------- teclado ----------
 function emCampo(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   return !!t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA');
 }
 
+function modalAberto(): boolean {
+  return !$('modal-fundo').hidden || !$('modal-montante').hidden;
+}
+
 document.addEventListener('keydown', (e) => {
-  if (!$('modal-fundo').hidden) return;
-  if (e.code === 'Space' && !emCampo(e)) {
+  if (!$('modal-montante').hidden) {
+    if (e.key === 'Escape') $('mm-cancelar').click();
+    else if (e.key === 'Enter' && !emCampo(e)) $('mm-gerar').click();
+    return;
+  }
+  if (modalAberto()) return;
+  if (e.code === 'Space' && !emCampo(e) && aba === 'planta') {
     espaco = true;
     tela.style.cursor = 'grab';
     e.preventDefault();
@@ -314,22 +613,31 @@ document.addEventListener('keydown', (e) => {
     if (p) restaurar(p);
     return;
   }
-  const emDesenho = !!cadeia && cadeia.ativa;
+  if (aba !== 'planta') return;
+  const emDesenho = (!!cadeia && cadeia.ativa) || (ferr === 'ambiente' && !!ambP1);
   if (emDesenho) {
-    if (/^[0-9.,]$/.test(e.key) || (/^[mcMC]$/.test(e.key) && buffer.length > 0) || (e.key.toLowerCase() === 'm' && buffer.length > 0)) {
+    const ehAmb = ferr === 'ambiente';
+    if (/^[0-9.,]$/.test(e.key) || (/^[mcMC]$/.test(e.key) && buffer.length > 0) || (ehAmb && /^[xX×]$/.test(e.key) && buffer.length > 0)) {
       buffer += e.key;
       $('cmd-valor').textContent = buffer;
+      redesenhar();
       e.preventDefault();
       return;
     }
     if (e.key === 'Backspace') {
       buffer = buffer.slice(0, -1);
       $('cmd-valor').textContent = buffer;
+      redesenhar();
       e.preventDefault();
       return;
     }
     if (e.key === 'Enter') {
       e.preventDefault();
+      if (ehAmb) {
+        if (buffer && !dimDigitada()) toast('Use o formato 4000x2500');
+        else confirmarAmbiente();
+        return;
+      }
       if (buffer) {
         const m = lerMedida(buffer);
         if (m === null || !cadeia!.digitarMedida(m)) toast('Medida inválida');
@@ -350,18 +658,24 @@ document.addEventListener('keydown', (e) => {
       if (buffer) {
         buffer = '';
         atualizarBarra();
+        redesenhar();
+      } else if (ehAmb) {
+        ambP1 = null;
+        atualizarBarra();
+        redesenhar();
       } else resolverDesenhoAberto(() => ativarFerramenta('selecionar'));
       return;
     }
     return;
   }
-  const atalhos: Record<string, Ferr> = { v: 'selecionar', w: 'parede', l: 'linha' };
+  const atalhos: Record<string, Ferr> = { v: 'selecionar', w: 'parede', l: 'linha', a: 'ambiente', d: 'porta', j: 'janela' };
   const f = atalhos[e.key.toLowerCase()];
   if (f && !ctrl) {
     ativarFerramenta(f);
     return;
   }
   if (e.key === 'Escape') {
+    if (ferr !== 'selecionar') ativarFerramenta('selecionar');
     selecionados.clear();
     atualizarPainel();
     redesenhar();
@@ -388,9 +702,11 @@ function restaurar(p: Projeto): void {
   selecionados.clear();
   cadeia?.trocarProjeto(p);
   previa = null;
+  p.paredes.forEach((w) => conhecidas.add(w.id));
   marcarSujo();
   atualizarPainel();
   atualizarBarra();
+  if (aba === 'lista') renderLista();
   redesenhar();
 }
 
@@ -402,18 +718,15 @@ document.querySelectorAll<HTMLButtonElement>('.ferr[data-ferr]').forEach((b) =>
     resolverDesenhoAberto(() => ativarFerramenta(alvo));
   }),
 );
-$('bd-finalizar').addEventListener('click', () => finalizarCadeia());
+document.querySelectorAll<HTMLButtonElement>('.aba[data-aba]').forEach((b) => b.addEventListener('click', () => mudarAba(b.dataset.aba as Aba)));
+$('bd-finalizar').addEventListener('click', () => {
+  if (ferr === 'ambiente') confirmarAmbiente();
+  else finalizarCadeia();
+});
 
 function salvarArquivo(): void {
   projeto.nome = $<HTMLInputElement>('nome').value.trim() || 'Sem título';
-  const blob = new Blob([serializar(projeto)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = projeto.nome.replace(/[^\p{L}\p{N}_-]+/gu, '_') + '.frame3d';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  baixar(serializar(projeto), projeto.nome + '.frame3d', 'application/json');
   sujo = false;
   $('salvo').textContent = 'Salvo';
   toast('Arquivo salvo');
@@ -429,6 +742,7 @@ $<HTMLInputElement>('arquivo').addEventListener('change', async (e) => {
     sujo = false;
     $('salvo').textContent = 'Aberto';
     toast('Projeto aberto: ' + f.name);
+    if (aba === 'lista') renderLista();
   } catch (err) {
     toast((err as Error).message);
   }
@@ -449,24 +763,72 @@ function opcoesPerfil(atual: string | null, comPadrao: boolean): string {
   return o.join('');
 }
 
+function painelAbertura(sec: HTMLElement, ab: Abertura): void {
+  const w = projeto.paredes.find((x) => x.id === ab.paredeId);
+  const porta = ab.tipo === 'porta';
+  sec.innerHTML =
+    '<h3>' + (porta ? 'Porta ' : 'Janela ') + rotuloAbertura(projeto, ab) + '</h3>' +
+    '<label class="linha-campo">Largura <span class="unid"><input id="ab-larg" type="number" min="300" max="3000" step="10" value="' + ab.largura + '"> mm</span></label>' +
+    '<label class="linha-campo">Altura <span class="unid"><input id="ab-alt" type="number" min="300" max="2700" step="10" value="' + ab.altura + '"> mm</span></label>' +
+    (porta ? '' : '<label class="linha-campo">Peitoril <span class="unid"><input id="ab-peit" type="number" min="0" max="2000" step="10" value="' + ab.peitoril + '"> mm</span></label>') +
+    '<label class="linha-campo">Distância do início <span class="unid"><input id="ab-pos" type="number" min="0" step="10" value="' + Math.round(ab.pos) + '"> mm</span></label>' +
+    '<div class="linha-info"><span>Parede</span><b>' + (w ? fmtMm(comprimentoParede(w)) + ' mm' : '–') + '</b></div>' +
+    (porta
+      ? '<label class="linha-campo">Dobradiça <select id="ab-dob"><option value="inicio"' + (ab.dobradica === 'inicio' ? ' selected' : '') + '>No início</option><option value="fim"' + (ab.dobradica === 'fim' ? ' selected' : '') + '>No fim</option></select></label>' +
+        '<label class="linha-campo">Abre para <select id="ab-lado"><option value="1"' + (ab.lado === 1 ? ' selected' : '') + '>Esquerda da parede</option><option value="-1"' + (ab.lado === -1 ? ' selected' : '') + '>Direita da parede</option></select></label>'
+      : '');
+  const num = (id: string): number => Number($<HTMLInputElement>(id).value);
+  const aplicar = (): void => {
+    const nova = { largura: num('ab-larg'), altura: num('ab-alt'), pos: num('ab-pos'), peitoril: porta ? 0 : num('ab-peit') };
+    if (!(nova.largura >= 300 && nova.altura >= 300 && nova.pos >= 0 && nova.peitoril >= 0)) {
+      toast('Valores inválidos');
+      painelAbertura(sec, ab);
+      return;
+    }
+    if (!cabe(projeto, ab.paredeId, nova.pos, nova.largura, ab.id)) {
+      toast('Não cabe: sai da parede ou encosta em outra abertura');
+      painelAbertura(sec, ab);
+      return;
+    }
+    Object.assign(ab, nova);
+    if (porta) {
+      ab.dobradica = $<HTMLSelectElement>('ab-dob').value === 'inicio' ? 'inicio' : 'fim';
+      ab.lado = $<HTMLSelectElement>('ab-lado').value === '1' ? 1 : -1;
+    }
+    aposAlterar();
+  };
+  sec.querySelectorAll('input,select').forEach((el) => el.addEventListener('change', aplicar));
+}
+
 function atualizarPainel(): void {
   selPerfil.value = projeto.padrao.perfil;
   $<HTMLSelectElement>('pad-esp').value = String(projeto.padrao.espacamento);
   $<HTMLInputElement>('pad-altura').value = String(projeto.padrao.altura);
   const g = guiaDoMontante(projeto.padrao.perfil);
   $('pad-guia').textContent = 'U ' + g.alma + ' × ' + g.mesa + ' (automática) (*)';
+  const d = derivados();
   const total = projeto.paredes.reduce((s, w) => s + comprimentoParede(w), 0);
   $('info-paredes').textContent = String(projeto.paredes.length);
   $('info-comp').textContent = fmtMm(total / 1000) + ' m';
   $('info-linhas').textContent = String(projeto.linhas.length);
+  $('info-aberturas').textContent = String(projeto.aberturas.length);
+  const t = totais(d.est.pecas);
+  $('info-pecas').textContent = d.est.pecas.length ? t.pecas + ' · ' + br(t.massa, 1) + ' kg' : '–';
+  $('amb-lista').innerHTML = d.amb.length
+    ? d.amb.map((a) => '<div class="amb-item"><span>' + a.nome + '</span><b>' + br(a.area) + ' m² · ' + br(a.perimetro, 1) + ' m</b></div>').join('') +
+      '<div class="vazio">Pé-direito: ' + fmtMm(Math.min(...d.amb.map((a) => a.altura))) + ' mm</div>'
+    : '<p class="vazio">Feche um contorno de paredes (ou use Ambiente) para ver área e perímetro.</p>';
 
   const sec = $('sec-selecao');
   const ids = [...selecionados];
   const ws = projeto.paredes.filter((w) => selecionados.has(w.id));
   const ls = projeto.linhas.filter((l) => selecionados.has(l.id));
+  const abs = projeto.aberturas.filter((a) => selecionados.has(a.id));
   if (ids.length === 0) {
-    sec.innerHTML = '<h3>Seleção</h3><p class="vazio">Nada selecionado. Use a ferramenta Parede (W) para desenhar ou clique em um elemento.</p>';
-  } else if (ws.length === 1 && ls.length === 0) {
+    sec.innerHTML = '<h3>Seleção</h3><p class="vazio">Nada selecionado. W parede · A ambiente · D porta · J janela · L linha.</p>';
+  } else if (abs.length === 1 && ids.length === 1) {
+    painelAbertura(sec, abs[0]);
+  } else if (ws.length === 1 && ids.length === 1) {
     const w = ws[0];
     sec.innerHTML =
       '<h3>Parede</h3>' +
@@ -479,7 +841,7 @@ function atualizarPainel(): void {
       w.perfil = val === '' ? null : val;
       aposAlterar();
     });
-  } else if (ls.length === 1 && ws.length === 0) {
+  } else if (ls.length === 1 && ids.length === 1) {
     sec.innerHTML = '<h3>Linha auxiliar</h3><div class="linha-info"><span>Comprimento</span><b>' + fmtMm(Math.hypot(ls[0].b.x - ls[0].a.x, ls[0].b.y - ls[0].a.y)) + ' mm</b></div><button id="sel-conv" class="botao" style="width:100%;margin-top:8px">Converter em parede</button>';
     $('sel-conv').addEventListener('click', () => {
       converterLinhaEmParede(projeto, ls[0].id);
@@ -490,13 +852,10 @@ function atualizarPainel(): void {
     sec.innerHTML = '<h3>Seleção</h3><div class="linha-info"><span>Elementos</span><b>' + ids.length + '</b></div><p class="vazio">Delete remove os selecionados.</p>';
   }
 
-  // avisos (F0: apenas medidas provisórias em uso)
-  const av: string[] = [];
-  const usados = new Set<string>(projeto.paredes.map((w) => perfilEfetivo(projeto, w)));
-  if (projeto.paredes.length) usados.add(projeto.padrao.perfil);
-  for (const id of usados) if (perfilPorId(id).provisorio) av.push('(*) Medida provisória em uso: ' + perfilPorId(id).nome + '.');
-  if (projeto.paredes.length) av.push('(*) Medida provisória em uso: guia (alma = bitola + 2 mm, mesa 38 mm).');
-  $('avisos').innerHTML = av.length ? av.map((t) => '<div class="aviso">' + t + '</div>').join('') : '<p class="vazio">Sem avisos.</p>';
+  const av = d.est.avisos;
+  $('avisos').innerHTML = av.length
+    ? av.slice(0, 8).map((a) => '<div class="aviso">' + a.texto + '</div>').join('') + (av.length > 8 ? '<p class="vazio">… e mais ' + (av.length - 8) + ' avisos.</p>' : '')
+    : '<p class="vazio">Sem avisos.</p>';
 }
 
 selPerfil.addEventListener('change', () => {
@@ -518,9 +877,7 @@ $<HTMLInputElement>('st-snap').addEventListener('change', () => {
 });
 
 window.addEventListener('beforeunload', (e) => {
-  if (sujo && projeto.paredes.length + projeto.linhas.length > 0) {
-    e.preventDefault();
-  }
+  if (sujo && projeto.paredes.length + projeto.linhas.length > 0) e.preventDefault();
 });
 window.addEventListener('resize', ajustarTela);
 
@@ -532,10 +889,14 @@ try {
   projeto = criarProjeto();
 }
 historico = new Historico(projeto);
+conhecidas = new Set(projeto.paredes.map((w) => w.id));
 $<HTMLInputElement>('nome').value = projeto.nome;
 atualizarPainel();
 ajustarTela();
 enquadrarProjeto();
 ativarFerramenta('selecionar');
 redesenhar();
-(window as unknown as { frame3d: unknown }).frame3d = { get projeto() { return projeto; } };
+(window as unknown as { frame3d: unknown }).frame3d = {
+  get projeto() { return projeto; },
+  get derivados() { return derivados(); },
+};

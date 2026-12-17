@@ -6,7 +6,7 @@
   "description": "Frame 3D \u2014 CAD param\u00e9trico para constru\u00e7\u00e3o em Steel Frame",
   "scripts": {
     "build": "tsc && node scripts/copiar-web.mjs",
-    "test": "tsc -p tsconfig.test.json && node --test dist/test/tests/nucleo.test.js",
+    "test": "tsc -p tsconfig.test.json && node --test dist/test/tests/nucleo.test.js dist/test/tests/estrutura.test.js",
     "serve": "node scripts/servir.mjs"
   },
   "devDependencies": {

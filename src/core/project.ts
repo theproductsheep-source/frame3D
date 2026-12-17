@@ -11,6 +11,7 @@ export function criarProjeto(nome = 'Sem título'): Projeto {
     padrao: { perfil: 'ue90', espacamento: 400, altura: 2700 },
     paredes: [],
     linhas: [],
+    aberturas: [],
     proximoId: 1,
   };
 }
@@ -45,6 +46,7 @@ export function removerPorIds(p: Projeto, ids: string[]): void {
   const s = new Set(ids);
   p.paredes = p.paredes.filter((w) => !s.has(w.id));
   p.linhas = p.linhas.filter((l) => !s.has(l.id));
+  p.aberturas = p.aberturas.filter((a) => !s.has(a.id) && !s.has(a.paredeId));
 }
 
 export const perfilEfetivo = (p: Projeto, w: Parede): string => w.perfil ?? p.padrao.perfil;
@@ -77,6 +79,8 @@ export function abrir(texto: string): Projeto {
   if (!p || p.formato !== 'frame3d') throw new Error('Este arquivo não é um projeto do Frame 3D.');
   if (p.versao !== 1) throw new Error('Versão do arquivo não suportada: ' + String(p.versao));
   if (!Array.isArray(p.paredes) || !Array.isArray(p.linhas) || !p.padrao) throw new Error('Projeto incompleto.');
+  if (!Array.isArray(p.aberturas)) p.aberturas = [];
+  p.aberturas = p.aberturas.filter((a) => p.paredes!.some((w) => w.id === a.paredeId));
   perfilPorId(p.padrao.perfil); // lança se o perfil não existir
   const ponto = (q: Vec | undefined): boolean => !!q && Number.isFinite(q.x) && Number.isFinite(q.y);
   for (const w of [...p.paredes, ...p.linhas]) {
@@ -113,4 +117,24 @@ export class Historico {
     this.pos++;
     return JSON.parse(this.pilha[this.pos]) as Projeto;
   }
+}
+
+/**
+ * Cria um ambiente retangular a partir de duas quinas do espaço INTERNO.
+ * As paredes são colocadas por fora do retângulo (eixo a meia espessura), então a área
+ * interna é exatamente a desenhada. Devolve as 4 paredes (vazio se for pequeno demais).
+ */
+export function criarAmbienteRetangular(p: Projeto, p1: Vec, p2: Vec): Parede[] {
+  const x0 = Math.min(p1.x, p2.x), x1 = Math.max(p1.x, p2.x);
+  const y0 = Math.min(p1.y, p2.y), y1 = Math.max(p1.y, p2.y);
+  if (x1 - x0 < 500 || y1 - y0 < 500) return [];
+  const h = espessuraPadraoParede(p.padrao.perfil) / 2;
+  const A = { x: x0 - h, y: y0 - h }, B = { x: x1 + h, y: y0 - h };
+  const C = { x: x1 + h, y: y1 + h }, D = { x: x0 - h, y: y1 + h };
+  const out: Parede[] = [];
+  for (const [a, b] of [[A, B], [B, C], [C, D], [D, A]] as [Vec, Vec][]) {
+    const w = adicionarParede(p, a, b);
+    if (w) out.push(w);
+  }
+  return out;
 }
