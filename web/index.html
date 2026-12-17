@@ -18,6 +18,9 @@
     <button class="aba" data-aba="lista">Lista</button>
   </nav>
   <div class="acoes">
+    <button id="btn-desfazer" class="botao icone" title="Desfazer (Ctrl+Z)" aria-label="Desfazer">↶</button>
+    <button id="btn-refazer" class="botao icone" title="Refazer (Ctrl+Y)" aria-label="Refazer">↷</button>
+    <button id="btn-painel" class="botao so-celular">Painel</button>
     <button id="btn-abrir" class="botao">Abrir</button>
     <button id="btn-salvar" class="botao primario">Salvar</button>
     <input id="arquivo" type="file" accept=".frame3d,.json,application/json" hidden>
@@ -31,6 +34,7 @@
   <button class="ferr" data-ferr="ambiente" title="Ambiente retangular (A)"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3"/></svg><span>Ambiente</span></button>
   <button class="ferr" data-ferr="porta" title="Porta (D)"><svg viewBox="0 0 24 24"><path d="M6 21V4h12v17M6 13h12" fill="none" stroke="currentColor" stroke-width="2"/></svg><span>Porta</span></button>
   <button class="ferr" data-ferr="janela" title="Janela (J)"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2"/></svg><span>Janela</span></button>
+  <button class="ferr acao" id="btn-apagar" title="Apagar selecionado (Delete)"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Apagar</span></button>
   <button class="ferr" disabled title="Medir: chega depois"><svg viewBox="0 0 24 24"><path d="M4 18L20 8M4 18v-4M20 8v4" fill="none" stroke="currentColor" stroke-width="2"/></svg><span>Medir</span></button>
 </aside>
 
@@ -49,12 +53,13 @@
   <div id="barra-desenho" class="barra-desenho" hidden>
     <span class="ponto"></span><b id="bd-titulo">Desenhando parede</b>
     <span id="bd-dica" class="dica">Enter finaliza · Esc cancela · digite a medida</span>
+    <button id="bd-cancelar" class="botao pequeno">Cancelar</button>
     <button id="bd-finalizar" class="botao primario pequeno">Finalizar</button>
   </div>
   <div id="comando" class="comando" hidden>
     <span id="cmd-rotulo">Comprimento do próximo trecho:</span>
-    <b id="cmd-valor"></b><span class="cursor"></span>
-    <span class="dica dir">⏎ confirmar</span>
+    <input id="cmd-input" class="cmd-input" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="toque e digite, ex.: 2500">
+    <button id="cmd-ok" class="botao primario pequeno">OK</button>
   </div>
   <div id="aviso-toast" class="toast" hidden></div>
 </main>
@@ -90,7 +95,7 @@
 
 <footer id="rodape">
   <span id="st-zoom">Zoom 100%</span><span>·</span>
-  <label class="chk"><input id="st-snap" type="checkbox" checked> Snap (grade 100 mm e pontos)</label><span>·</span>
+  <label class="chk"><input id="st-snap" type="checkbox" checked> Snap<span class="longo"> (grade 100 mm e pontos)</span></label><span>·</span>
   <span id="st-pos">x 0 · y 0</span><span>·</span><span>mm</span>
   <span class="grow"></span>
   <span class="dica">Pré-dimensionamento — não substitui projeto estrutural</span>

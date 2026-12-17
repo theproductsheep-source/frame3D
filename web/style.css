@@ -43,7 +43,6 @@ button{font:inherit;color:inherit;cursor:pointer}
 .modal h3{margin:0 0 8px;font-size:18px}.modal p{margin:0 0 20px;color:#4b5563;font-size:14px}
 .modal-botoes{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
 [hidden]{display:none!important}
-@media (max-width:900px){body{grid-template-columns:60px 1fr 0}#propriedades{display:none}.abas{display:none}.nome{width:140px}}
 
 #tela3d{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 .barra3d{position:absolute;top:14px;left:50%;transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:#fff;border:1px solid var(--borda);border-radius:12px;padding:6px 10px;box-shadow:0 4px 16px #0001;white-space:nowrap}
@@ -72,3 +71,39 @@ body.sem-ferr #ferramentas .ferr{opacity:.35;pointer-events:none}
 .pill{display:inline-block;padding:1px 8px;border-radius:99px;background:#e8f0ff;color:var(--azul);font-size:11px;font-weight:600}
 .amb-item{display:flex;justify-content:space-between;font-size:13px;margin:6px 0}.amb-item span:first-child{color:#4b5563}
 .botao.pequeno.on{background:#e8f0ff;border-color:var(--azul);color:var(--azul)}
+
+.botao.icone{padding:4px 11px;font-size:17px;line-height:1}
+.so-celular{display:none}
+.cmd-input{flex:1;min-width:0;border:1px solid #d5d9e2;border-radius:8px;padding:7px 10px;font:inherit;font-size:16px;color:var(--tinta);background:#fff}
+.cmd-input:focus{outline:2px solid var(--azul);outline-offset:-1px}
+.ferr.acao svg{color:#b42318}
+@media (max-width:900px){
+  body{grid-template-columns:62px 1fr;grid-template-rows:52px 1fr 30px;grid-template-areas:"topo topo" "ferr palco" "rod rod"}
+  #topo{gap:8px;padding:0 8px}
+  .marca,.nome,.estado{display:none}
+  .ferr{width:52px;padding:4px 0 2px}.ferr svg{width:22px;height:22px}#ferramentas{gap:2px;padding:6px 0}
+  .acoes .botao.icone{padding:4px 9px}
+  .chk{font-size:11px}
+  .abas{position:static;transform:none;margin-left:2px}.aba{padding:5px 10px;font-size:12px}
+  .acoes{gap:6px}.acoes .botao{padding:6px 10px}
+  .so-celular{display:inline-block}
+  #propriedades{display:block;position:fixed;left:0;right:0;bottom:30px;max-height:58vh;z-index:5;border-left:0;border-top:1px solid var(--borda);box-shadow:0 -8px 24px #0002;transform:translateY(120%);transition:transform .2s}
+  body.painel-aberto #propriedades{transform:translateY(0)}
+  .barra-desenho{top:8px;max-width:96%;gap:8px;padding:6px 8px 6px 12px;font-size:13px;flex-wrap:wrap;justify-content:center;white-space:normal}
+  .barra-desenho .dica{display:none}
+  .comando{bottom:12px;width:94%;padding:8px 10px}
+  #rodape{font-size:11px;gap:6px;padding:0 8px}#rodape .dica{display:none}
+  .barra3d{top:8px;max-width:96%;overflow-x:auto}.barra3d .dica{display:none}
+  .lista{padding:14px}.lista table{min-width:0;font-size:12px}
+  .cards{grid-template-columns:repeat(2,1fr)}
+  .mm-linha{flex-wrap:wrap}
+}
+
+.barra-desenho .botao:not(.primario){color:var(--tinta)}
+@media (max-width:900px){
+  .aba{padding:5px 8px}
+  .acoes{gap:4px}.acoes .botao{padding:6px 8px;font-size:12px}.acoes .botao.icone{padding:3px 8px;font-size:16px}
+  .comando span{display:none}
+  .longo{display:none}
+  #rodape>span:not(#st-zoom):not(#st-pos){display:none}
+}

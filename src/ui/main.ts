@@ -249,6 +249,11 @@ function finalizarCadeia(): void {
   redesenhar();
 }
 
+function mostrarBuffer(): void {
+  const i = $<HTMLInputElement>('cmd-input');
+  if (i.value !== buffer) i.value = buffer;
+}
+
 function atualizarBarra(): void {
   if (aba !== 'planta') return;
   const emCadeia = !!cadeia && cadeia.ativa;
@@ -260,7 +265,8 @@ function atualizarBarra(): void {
     $('bd-titulo').textContent = emAmb ? 'Desenhando ambiente' : ferr === 'parede' ? 'Desenhando parede' : 'Desenhando linha';
     $('bd-dica').textContent = emAmb ? 'Clique na quina oposta · ou digite 4000x2500 (medidas internas) · Esc cancela' : 'Enter finaliza · Esc cancela · digite a medida';
     $('cmd-rotulo').textContent = emAmb ? 'Medidas internas (larg x alt):' : 'Comprimento do próximo trecho:';
-    $('cmd-valor').textContent = buffer;
+    mostrarBuffer();
+    $<HTMLInputElement>('cmd-input').placeholder = emAmb ? 'Largura x altura, ex.: 4000x2500' : 'Comprimento, ex.: 2500';
   }
 }
 
@@ -361,11 +367,6 @@ function perguntarMontante(): void {
 }
 
 // ---------- ponteiro ----------
-function pontoMundo(e: PointerEvent): Vec {
-  const r = tela.getBoundingClientRect();
-  return vista.paraMundo({ x: e.clientX - r.left, y: e.clientY - r.top });
-}
-
 function pontosNotaveis(): Vec[] {
   const pts: Vec[] = [];
   for (const o of [...projeto.paredes, ...projeto.linhas]) pts.push(o.a, o.b);
@@ -385,7 +386,7 @@ function aplicarSnap(p: Vec, ativo: boolean): Vec {
 }
 
 function pegar(p: Vec): string | null {
-  const tol = 9 / vista.zoom;
+  const tol = tolPx / vista.zoom;
   for (const ab of projeto.aberturas) {
     const g = geomAbertura(projeto, ab);
     if (g && distPontoSegmento(p, g.a, g.b) <= g.t / 2 + tol / 2) return ab.id;
@@ -424,21 +425,22 @@ function atualizarFantasma(bruto: Vec): void {
   };
 }
 
-tela.addEventListener('pointerdown', (e) => {
-  tela.setPointerCapture(e.pointerId);
-  if (e.button === 1 || (e.button === 0 && espaco)) {
-    panAtivo = { x: e.clientX, y: e.clientY };
-    tela.style.cursor = 'grabbing';
-    return;
-  }
-  if (e.button !== 0) return;
-  const bruto = pontoMundo(e);
+let tolPx = 9;
+
+function pontoMundoXY(cx: number, cy: number): Vec {
+  const r = tela.getBoundingClientRect();
+  return vista.paraMundo({ x: cx - r.left, y: cy - r.top });
+}
+
+/** Ação principal de um clique/toque na planta, conforme a ferramenta ativa. */
+function acaoClique(cx: number, cy: number, shift: boolean): void {
+  const bruto = pontoMundoXY(cx, cy);
   const snapAtivo = $<HTMLInputElement>('st-snap').checked;
   if (ferr === 'selecionar') {
     const id = pegar(bruto);
-    if (!e.shiftKey) selecionados.clear();
+    if (!shift) selecionados.clear();
     if (id) {
-      if (e.shiftKey && selecionados.has(id)) selecionados.delete(id);
+      if (shift && selecionados.has(id)) selecionados.delete(id);
       else selecionados.add(id);
     }
     atualizarPainel();
@@ -446,9 +448,9 @@ tela.addEventListener('pointerdown', (e) => {
     return;
   }
   if (ferr === 'porta' || ferr === 'janela') {
-    const loc = localizarParede(projeto, bruto, 14 / vista.zoom);
+    const loc = localizarParede(projeto, bruto, (tolPx + 5) / vista.zoom);
     if (!loc) {
-      toast('Clique sobre uma parede');
+      toast('Toque sobre uma parede');
       return;
     }
     const ab = criarAbertura(projeto, loc.paredeId, ferr, loc.s, ladoInterno(loc.paredeId, loc.lado));
@@ -460,7 +462,7 @@ tela.addEventListener('pointerdown', (e) => {
     selecionados.add(ab.id);
     fantasma = null;
     aposAlterar();
-    toast((ab.tipo === 'porta' ? 'Porta ' : 'Janela ') + rotuloAbertura(projeto, ab) + ' criada — edite as medidas ao lado');
+    toast((ab.tipo === 'porta' ? 'Porta ' : 'Janela ') + rotuloAbertura(projeto, ab) + ' criada — edite as medidas no painel');
     return;
   }
   if (ferr === 'ambiente') {
@@ -477,8 +479,9 @@ tela.addEventListener('pointerdown', (e) => {
   }
   if (!cadeia) return;
   const p = aplicarSnap(bruto, snapAtivo);
-  const r = cadeia.clicar(p, e.shiftKey);
+  const r = cadeia.clicar(p, shift);
   buffer = '';
+  mostrarBuffer();
   if (r === 'trecho' || r === 'fechou') {
     historico.registrar(projeto);
     marcarSujo();
@@ -488,32 +491,108 @@ tela.addEventListener('pointerdown', (e) => {
     toast('Contorno fechado');
     if (ferr === 'parede') perguntarMontante();
   }
-  previa = cadeia.mover(p, e.shiftKey);
+  previa = cadeia.mover(p, shift);
   atualizarBarra();
   redesenhar();
+}
+
+function moverPreview(cx: number, cy: number, shift: boolean): void {
+  const bruto = pontoMundoXY(cx, cy);
+  cursor = aplicarSnap(bruto, $<HTMLInputElement>('st-snap').checked);
+  $('st-pos').textContent = 'x ' + fmtMm(Math.round(cursor.x)) + ' · y ' + fmtMm(Math.round(cursor.y));
+  if (cadeia) previa = cadeia.mover(cursor, shift);
+  atualizarFantasma(bruto);
+  redesenhar();
+}
+
+// toques (celular/tablet): 1 dedo = toque/arrastar, 2 dedos = pinça (zoom) + mover a tela
+const toquesPlanta = new Map<number, { x: number; y: number }>();
+let toqueInfo: { x: number; y: number; moveu: boolean; multi: boolean } | null = null;
+let pinca: { d: number; mx: number; my: number } | null = null;
+
+function medidaPinca(m: Map<number, { x: number; y: number }>): { d: number; mx: number; my: number } {
+  const [a, b] = [...m.values()];
+  return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+}
+
+tela.addEventListener('pointerdown', (e) => {
+  tela.setPointerCapture(e.pointerId);
+  if (e.pointerType === 'touch') {
+    tolPx = 18;
+    toquesPlanta.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (toquesPlanta.size === 2) {
+      pinca = medidaPinca(toquesPlanta);
+      if (toqueInfo) toqueInfo.multi = true;
+    } else if (toquesPlanta.size === 1) {
+      toqueInfo = { x: e.clientX, y: e.clientY, moveu: false, multi: false };
+      if (ferr !== 'selecionar') moverPreview(e.clientX, e.clientY, false);
+    }
+    return;
+  }
+  tolPx = 9;
+  if (e.button === 1 || (e.button === 0 && espaco)) {
+    panAtivo = { x: e.clientX, y: e.clientY };
+    tela.style.cursor = 'grabbing';
+    return;
+  }
+  if (e.button !== 0) return;
+  acaoClique(e.clientX, e.clientY, e.shiftKey);
 });
 
 tela.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'touch' && toquesPlanta.has(e.pointerId)) {
+    const ant = toquesPlanta.get(e.pointerId)!;
+    toquesPlanta.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (toquesPlanta.size >= 2 && pinca) {
+      const n = medidaPinca(toquesPlanta);
+      const r = tela.getBoundingClientRect();
+      vista.zoomEm({ x: n.mx - r.left, y: n.my - r.top }, n.d / pinca.d);
+      vista.mover(n.mx - pinca.mx, n.my - pinca.my);
+      pinca = n;
+      redesenhar();
+      return;
+    }
+    if (toqueInfo && !toqueInfo.multi) {
+      if (Math.hypot(e.clientX - toqueInfo.x, e.clientY - toqueInfo.y) > 10) toqueInfo.moveu = true;
+      if (ferr === 'selecionar') {
+        if (toqueInfo.moveu) {
+          vista.mover(e.clientX - ant.x, e.clientY - ant.y);
+          redesenhar();
+        }
+      } else {
+        moverPreview(e.clientX, e.clientY, false);
+      }
+    }
+    return;
+  }
   if (panAtivo) {
     vista.mover(e.clientX - panAtivo.x, e.clientY - panAtivo.y);
     panAtivo = { x: e.clientX, y: e.clientY };
     redesenhar();
     return;
   }
-  const bruto = pontoMundo(e);
-  cursor = aplicarSnap(bruto, $<HTMLInputElement>('st-snap').checked);
-  $('st-pos').textContent = 'x ' + fmtMm(Math.round(cursor.x)) + ' · y ' + fmtMm(Math.round(cursor.y));
-  if (cadeia) previa = cadeia.mover(cursor, e.shiftKey);
-  atualizarFantasma(bruto);
-  redesenhar();
+  moverPreview(e.clientX, e.clientY, e.shiftKey);
 });
 
-tela.addEventListener('pointerup', () => {
-  if (panAtivo) {
-    panAtivo = null;
-    tela.style.cursor = ferr === 'selecionar' ? 'default' : 'crosshair';
+function fimToque(e: PointerEvent, cancelado: boolean): void {
+  if (e.pointerType !== 'touch') {
+    if (panAtivo) {
+      panAtivo = null;
+      tela.style.cursor = ferr === 'selecionar' ? 'default' : 'crosshair';
+    }
+    return;
   }
-});
+  const ultimo = toquesPlanta.get(e.pointerId) ?? { x: e.clientX, y: e.clientY };
+  toquesPlanta.delete(e.pointerId);
+  if (toquesPlanta.size < 2) pinca = null;
+  if (toquesPlanta.size === 0 && toqueInfo) {
+    const t = toqueInfo;
+    toqueInfo = null;
+    if (!t.multi && !cancelado && (ferr !== 'selecionar' || !t.moveu)) acaoClique(ultimo.x, ultimo.y, false);
+  }
+}
+tela.addEventListener('pointerup', (e) => fimToque(e, false));
+tela.addEventListener('pointercancel', (e) => fimToque(e, true));
 
 tela.addEventListener('dblclick', () => {
   if (cadeia && cadeia.ativa) finalizarCadeia();
@@ -530,14 +609,36 @@ tela.addEventListener(
   { passive: false },
 );
 
-// ---------- 3D: girar, mover, zoom ----------
+// ---------- 3D: girar, mover, zoom (mouse e toque) ----------
 let arrasto3d: { x: number; y: number; mover: boolean } | null = null;
+const toques3d = new Map<number, { x: number; y: number }>();
+let pinca3d: { d: number; mx: number; my: number } | null = null;
 tela3d.addEventListener('pointerdown', (e) => {
   tela3d.setPointerCapture(e.pointerId);
+  if (e.pointerType === 'touch') {
+    toques3d.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (toques3d.size === 2) pinca3d = medidaPinca(toques3d);
+    else arrasto3d = { x: e.clientX, y: e.clientY, mover: false };
+    return;
+  }
   arrasto3d = { x: e.clientX, y: e.clientY, mover: e.shiftKey || e.button === 2 || e.button === 1 };
   tela3d.style.cursor = 'grabbing';
 });
 tela3d.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'touch' && toques3d.has(e.pointerId)) {
+    const ant = toques3d.get(e.pointerId)!;
+    toques3d.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (toques3d.size >= 2 && pinca3d) {
+      const n = medidaPinca(toques3d);
+      vista3d.aproximar(n.d / pinca3d.d);
+      vista3d.mover(n.mx - pinca3d.mx, n.my - pinca3d.my);
+      pinca3d = n;
+    } else if (toques3d.size === 1 && arrasto3d) {
+      vista3d.orbitar(e.clientX - ant.x, e.clientY - ant.y);
+    }
+    redesenhar();
+    return;
+  }
   if (!arrasto3d) return;
   const dx = e.clientX - arrasto3d.x, dy = e.clientY - arrasto3d.y;
   arrasto3d.x = e.clientX;
@@ -546,10 +647,17 @@ tela3d.addEventListener('pointermove', (e) => {
   else vista3d.orbitar(dx, dy);
   redesenhar();
 });
-tela3d.addEventListener('pointerup', () => {
-  arrasto3d = null;
+const fim3d = (e: PointerEvent): void => {
+  toques3d.delete(e.pointerId);
+  if (toques3d.size < 2) pinca3d = null;
+  if (toques3d.size === 1) {
+    const [r] = [...toques3d.values()];
+    arrasto3d = { x: r.x, y: r.y, mover: false };
+  } else if (toques3d.size === 0) arrasto3d = null;
   tela3d.style.cursor = 'grab';
-});
+};
+tela3d.addEventListener('pointerup', fim3d);
+tela3d.addEventListener('pointercancel', fim3d);
 tela3d.addEventListener('contextmenu', (e) => e.preventDefault());
 tela3d.addEventListener(
   'wheel',
@@ -581,6 +689,67 @@ function modalAberto(): boolean {
   return !$('modal-fundo').hidden || !$('modal-montante').hidden;
 }
 
+/** Enter: confirma a medida digitada ou finaliza o desenho (também usado pelo botão e pelo campo de medida). */
+function enterComando(shift: boolean): void {
+  const ehAmb = ferr === 'ambiente';
+  if (ehAmb) {
+    if (!ambP1) return;
+    if (buffer && !dimDigitada()) toast('Use o formato 4000x2500');
+    else confirmarAmbiente();
+    return;
+  }
+  if (!cadeia || !cadeia.ativa) return;
+  if (buffer) {
+    const m = lerMedida(buffer);
+    if (m === null || !cadeia.digitarMedida(m)) toast('Medida inválida');
+    else {
+      historico.registrar(projeto);
+      marcarSujo();
+      atualizarPainel();
+    }
+    buffer = '';
+    mostrarBuffer();
+    if (cursor) previa = cadeia.mover(cursor, shift);
+    atualizarBarra();
+    redesenhar();
+  } else finalizarCadeia();
+}
+
+/** Esc: limpa a medida, ou cancela o ambiente, ou pergunta Continuar/Descartar/Finalizar. */
+function cancelarDesenho(): void {
+  if (buffer) {
+    buffer = '';
+    mostrarBuffer();
+    atualizarBarra();
+    redesenhar();
+  } else if (ferr === 'ambiente') {
+    ambP1 = null;
+    atualizarBarra();
+    redesenhar();
+  } else if (cadeia && cadeia.ativa) resolverDesenhoAberto(() => ativarFerramenta('selecionar'));
+  else if (ferr !== 'selecionar') ativarFerramenta('selecionar');
+}
+
+function desfazer(): void {
+  const p = historico.desfazer();
+  if (p) restaurar(p);
+  else toast('Nada para desfazer');
+}
+function refazer(): void {
+  const p = historico.refazer();
+  if (p) restaurar(p);
+  else toast('Nada para refazer');
+}
+function apagarSelecao(): void {
+  if (selecionados.size === 0) {
+    toast('Toque em uma parede, porta ou janela com Selecionar e depois em Apagar');
+    return;
+  }
+  removerPorIds(projeto, [...selecionados]);
+  selecionados.clear();
+  aposAlterar();
+}
+
 document.addEventListener('keydown', (e) => {
   if (!$('modal-montante').hidden) {
     if (e.key === 'Escape') $('mm-cancelar').click();
@@ -588,6 +757,17 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (modalAberto()) return;
+  if ((e.target as HTMLElement | null)?.id === 'cmd-input') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      enterComando(e.shiftKey);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      (e.target as HTMLInputElement).blur();
+      cancelarDesenho();
+    }
+    return;
+  }
   if (e.code === 'Space' && !emCampo(e) && aba === 'planta') {
     espaco = true;
     tela.style.cursor = 'grab';
@@ -603,14 +783,13 @@ document.addEventListener('keydown', (e) => {
   if (emCampo(e)) return;
   if (ctrl && e.key.toLowerCase() === 'z') {
     e.preventDefault();
-    const p = e.shiftKey ? historico.refazer() : historico.desfazer();
-    if (p) restaurar(p);
+    if (e.shiftKey) refazer();
+    else desfazer();
     return;
   }
   if (ctrl && e.key.toLowerCase() === 'y') {
     e.preventDefault();
-    const p = historico.refazer();
-    if (p) restaurar(p);
+    refazer();
     return;
   }
   if (aba !== 'planta') return;
@@ -619,51 +798,26 @@ document.addEventListener('keydown', (e) => {
     const ehAmb = ferr === 'ambiente';
     if (/^[0-9.,]$/.test(e.key) || (/^[mcMC]$/.test(e.key) && buffer.length > 0) || (ehAmb && /^[xX×]$/.test(e.key) && buffer.length > 0)) {
       buffer += e.key;
-      $('cmd-valor').textContent = buffer;
+      mostrarBuffer();
       redesenhar();
       e.preventDefault();
       return;
     }
     if (e.key === 'Backspace') {
       buffer = buffer.slice(0, -1);
-      $('cmd-valor').textContent = buffer;
+      mostrarBuffer();
       redesenhar();
       e.preventDefault();
       return;
     }
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (ehAmb) {
-        if (buffer && !dimDigitada()) toast('Use o formato 4000x2500');
-        else confirmarAmbiente();
-        return;
-      }
-      if (buffer) {
-        const m = lerMedida(buffer);
-        if (m === null || !cadeia!.digitarMedida(m)) toast('Medida inválida');
-        else {
-          historico.registrar(projeto);
-          marcarSujo();
-          atualizarPainel();
-        }
-        buffer = '';
-        if (cursor) previa = cadeia!.mover(cursor, e.shiftKey);
-        atualizarBarra();
-        redesenhar();
-      } else finalizarCadeia();
+      enterComando(e.shiftKey);
       return;
     }
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (buffer) {
-        buffer = '';
-        atualizarBarra();
-        redesenhar();
-      } else if (ehAmb) {
-        ambP1 = null;
-        atualizarBarra();
-        redesenhar();
-      } else resolverDesenhoAberto(() => ativarFerramenta('selecionar'));
+      cancelarDesenho();
       return;
     }
     return;
@@ -680,11 +834,7 @@ document.addEventListener('keydown', (e) => {
     atualizarPainel();
     redesenhar();
   }
-  if ((e.key === 'Delete' || e.key === 'Backspace') && selecionados.size) {
-    removerPorIds(projeto, [...selecionados]);
-    selecionados.clear();
-    aposAlterar();
-  }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selecionados.size) apagarSelecao();
   if (e.key.toLowerCase() === 'f') {
     enquadrarProjeto();
     redesenhar();
@@ -719,6 +869,16 @@ document.querySelectorAll<HTMLButtonElement>('.ferr[data-ferr]').forEach((b) =>
   }),
 );
 document.querySelectorAll<HTMLButtonElement>('.aba[data-aba]').forEach((b) => b.addEventListener('click', () => mudarAba(b.dataset.aba as Aba)));
+$('btn-desfazer').addEventListener('click', desfazer);
+$('btn-refazer').addEventListener('click', refazer);
+$('btn-apagar').addEventListener('click', apagarSelecao);
+$('btn-painel').addEventListener('click', () => document.body.classList.toggle('painel-aberto'));
+$('bd-cancelar').addEventListener('click', cancelarDesenho);
+$('cmd-ok').addEventListener('click', () => enterComando(false));
+$<HTMLInputElement>('cmd-input').addEventListener('input', () => {
+  buffer = $<HTMLInputElement>('cmd-input').value;
+  redesenhar();
+});
 $('bd-finalizar').addEventListener('click', () => {
   if (ferr === 'ambiente') confirmarAmbiente();
   else finalizarCadeia();
@@ -899,4 +1059,5 @@ redesenhar();
 (window as unknown as { frame3d: unknown }).frame3d = {
   get projeto() { return projeto; },
   get derivados() { return derivados(); },
+  vista3d,
 };
